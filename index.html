@@ -195,6 +195,20 @@ video.mirror{transform:scaleX(-1)}
 select.inp.sm{padding:6px 8px;font-size:13px}
 #camInfo{font-size:11px}
 
+/* ---------- الإدارة وغرفة الانتظار ---------- */
+.adm-sec{border-bottom:1px solid var(--line);padding:8px 10px}
+.adm-sec h4{margin:0 0 6px;font-size:12px;color:var(--muted);font-weight:600}
+.adm-list{display:flex;flex-direction:column;gap:6px;max-height:170px;overflow:auto}
+.pend-item,.adm-item{display:flex;gap:6px;align-items:center;justify-content:space-between;background:#1e2833;padding:6px 8px;border-radius:8px;font-size:13px;flex-wrap:wrap}
+.adm-actions{display:flex;flex-wrap:wrap;gap:6px}
+.adm-log{max-height:140px;overflow:auto;display:flex;flex-direction:column;gap:4px;font-size:12px}
+.log-item{padding:3px 4px;border-bottom:1px dashed var(--line)}
+.overlay{position:fixed;inset:0;background:rgba(6,10,16,.88);display:flex;align-items:center;justify-content:center;z-index:60}
+.wait-box{text-align:center;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px 34px;max-width:380px}
+.wait-box h3{margin:14px 0 6px}
+.spinner{width:38px;height:38px;margin:0 auto;border:3px solid #2a3644;border-top-color:var(--brand);border-radius:50%;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
 </style>
 </head>
 <body>
@@ -307,6 +321,7 @@ select.inp.sm{padding:6px 8px;font-size:13px}
       <div class="side-tabs">
         <button id="tabChat" class="tab active">الدردشة</button>
         <button id="tabPeople" class="tab">المشاركون</button>
+        <button id="tabAdmin" class="tab hidden">الإدارة <span id="pendingCount"></span></button>
         <button id="btnCloseSide" class="tab x">✕</button>
       </div>
       <div id="paneChat" class="pane">
@@ -319,8 +334,41 @@ select.inp.sm{padding:6px 8px;font-size:13px}
       <div id="panePeople" class="pane hidden">
         <ul id="peopleList" class="people"></ul>
       </div>
+      <div id="paneAdmin" class="pane hidden">
+        <div class="adm-sec">
+          <h4>غرفة الانتظار</h4>
+          <div id="pendingList" class="adm-list"></div>
+        </div>
+        <div class="adm-sec">
+          <h4>إجراءات</h4>
+          <div class="adm-actions">
+            <button id="admWaiting" class="btn tiny">غرفة الانتظار: تشغيل</button>
+            <button id="admLock" class="btn tiny">قفل الاجتماع</button>
+            <button id="admMuteAll" class="btn tiny">كتم الكل</button>
+            <button id="admPass" class="btn tiny">رمز المرور</button>
+            <button id="admClose" class="btn tiny danger">إغلاق الاجتماع</button>
+          </div>
+        </div>
+        <div class="adm-sec">
+          <h4>المشاركون</h4>
+          <div id="adminMembers" class="adm-list"></div>
+        </div>
+        <div class="adm-sec">
+          <h4>سجل الإدارة</h4>
+          <div id="adminLog" class="adm-log"></div>
+        </div>
+      </div>
     </aside>
   </main>
+
+  <div id="waitOverlay" class="overlay hidden">
+    <div class="wait-box">
+      <div class="spinner"></div>
+      <h3>بانتظار إذن المنشئ</h3>
+      <p class="muted">ستدخل الاجتماع فور قبول المنشئ لك.</p>
+      <button id="waitCancel" class="btn ghost">إلغاء والخروج</button>
+    </div>
+  </div>
 
   <div id="reactions" class="reactions">
     <button class="rx" data-e="👍">👍</button>
@@ -620,6 +668,17 @@ LQ.initials = name => (name || '؟').trim().slice(0, 2);
 
 LQ.now = () => Date.now();
 
+LQ.clientId = function () {
+  try {
+    let v = localStorage.getItem('liqaa.cid');
+    if (!v) {
+      v = 'c' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      localStorage.setItem('liqaa.cid', v);
+    }
+    return v;
+  } catch (e) { return 'c' + Math.random().toString(36).slice(2, 10); }
+};
+
 </script>
 <script>
 /* ============ لِقاء — الغرفة والإشارات والوسائط ============ */
@@ -649,6 +708,17 @@ LQ.now = () => Date.now();
       this.micOn = true; this.camOn = true; this.sharing = false;
       this.closed = false;
       this.startedAt = Date.now();
+      this.hostId = LQ.hostPeerId(this.code);
+      this.pending = new Map();      // منتظرون في غرفة الانتظار
+      this.admitted = new Set();
+      this.banned = new Set();
+      this.cohosts = new Set();
+      this.locked = false;
+      this.waitingRoom = false;
+      this.passcode = '';
+      this.log = [];
+      this.authority = !!opts.isHost;
+      this.clientId = LQ.clientId();
     }
 
     combinedStream() {
@@ -711,7 +781,7 @@ LQ.now = () => Date.now();
       const hostId = LQ.hostPeerId(this.code);
       const conn = this.peer.connect(hostId, { reliable: true, metadata: { name: this.name } });
       this.onConn(conn, true);
-      conn.on('open', () => conn.send({ type: 'hello', name: this.name }));
+      conn.on('open', () => conn.send({ type: 'hello', name: this.name, pass: this.passcode || '', cid: this.clientId }));
     }
 
     onConn(conn, initiator) {
@@ -742,12 +812,67 @@ LQ.now = () => Date.now();
         }
         case 'hello': {
           if (!this.isHost) return;
-          const p = { id: from, name: msg.name || 'ضيف', mic: true, cam: true, host: false };
-          this.members.set(from, p);
-          this.send(from, { type: 'roster', you: from, members: this.roster().map(m => ({ id: m.id, name: m.name, mic: m.mic, cam: m.cam, sharing: !!m.sharing, host: !!m.host })) });
-          this.broadcast({ type: 'joined', member: p }, from);
-          this.emit('roster', this.roster());
-          this.emit('sys', p.name + ' انضم إلى الاجتماع.');
+          const name = msg.name || 'ضيف';
+          if ((msg.cid && this.banned.has(msg.cid)) || this.banned.has(from)) {
+            this.send(from, { type: 'denied', reason: 'banned' });
+            this.logEvent('رُفض (محظور): ' + name);
+            setTimeout(() => { const c = this.conns.get(from); if (c) { try { c.close(); } catch (e) {} } this.conns.delete(from); }, 300);
+            return;
+          }
+          if (this.locked) {
+            this.send(from, { type: 'denied', reason: 'locked' });
+            this.logEvent('رُفض (الاجتماع مقفل): ' + name);
+            setTimeout(() => { const c = this.conns.get(from); if (c) { try { c.close(); } catch (e) {} } this.conns.delete(from); }, 300);
+            return;
+          }
+          if (this.passcode && String(msg.pass || '') !== this.passcode) {
+            this.send(from, { type: 'denied', reason: 'pass' });
+            this.logEvent('رُفض (رمز مرور خاطئ): ' + name);
+            setTimeout(() => { const c = this.conns.get(from); if (c) { try { c.close(); } catch (e) {} } this.conns.delete(from); }, 300);
+            return;
+          }
+          if (this.waitingRoom && !this.admitted.has(from)) {
+            this.pending.set(from, { id: from, name: name, cid: msg.cid || '', ts: Date.now() });
+            this.send(from, { type: 'waiting' });
+            this.emit('pending', this.pendingList());
+            this.logEvent('في غرفة الانتظار: ' + name);
+            this.emit('sys', name + ' ينتظر الإذن.');
+            return;
+          }
+          this.admitGuest(from, name, msg.cid);
+          break;
+        }
+        case 'admitted': {
+          this.emit('admitted', {});
+          this.emit('sys', 'أذن المنشئ بدخولك.');
+          break;
+        }
+        case 'waiting': {
+          this.emit('waiting', {});
+          break;
+        }
+        case 'denied': {
+          this.emit('denied', { reason: msg.reason });
+          break;
+        }
+        case 'room': {
+          this.locked = !!msg.locked;
+          this.waitingRoom = !!msg.waitingRoom;
+          this.emit('room-state', { locked: this.locked, waitingRoom: this.waitingRoom });
+          break;
+        }
+        case 'newhost': {
+          this.hostId = msg.id;
+          this.authority = (msg.id === this.myId);
+          this.emit('host-changed', { id: msg.id, name: msg.name });
+          this.emit('sys', 'انتقلت استضافة الاجتماع إلى ' + (msg.name || 'مشارك'));
+          break;
+        }
+        case 'admit-request': {
+          if (!this.authority) return;
+          this.pending.set(msg.guest.id, { id: msg.guest.id, name: msg.guest.name, ts: Date.now(), via: from });
+          this.emit('pending', this.pendingList());
+          this.emit('sys', msg.guest.name + ' ينتظر الإذن.');
           break;
         }
         case 'joined': {
@@ -772,10 +897,21 @@ LQ.now = () => Date.now();
           break;
         }
         case 'cmd': {
-          const fromHost = this.isHost ? (from === this.myId) : (from === LQ.hostPeerId(this.code));
-          if (!fromHost) break;
-          if (msg.action === 'mute-all' && msg.target !== this.myId) {
+          const authorized = (from === this.hostId) || this.cohosts.has(from) || (this.isHost && from === this.myId);
+          if (!authorized) break;
+          const mine = (msg.target === this.myId);
+          if (msg.action === 'mute-all' && !mine) {
             if (this.micOn) { this.micOn = false; if (this.mic) this.mic.getAudioTracks().forEach(t => t.enabled = false); this.emit('forced-mute', {}); }
+          } else if (msg.action === 'mute' && mine) {
+            if (this.micOn) { this.micOn = false; if (this.mic) this.mic.getAudioTracks().forEach(t => t.enabled = false); }
+            this.emit('forced-mute', { byAdmin: true });
+          } else if (msg.action === 'remove' && mine) {
+            this.emit('removed', {});
+          } else if (msg.action === 'close') {
+            this.emit('meeting-closed', {});
+          } else if (msg.action === 'cohost' && mine) {
+            this.cohosts.add(from);
+            this.emit('promoted', { by: from });
           }
           this.emit('host-cmd', msg);
           break;
@@ -829,6 +965,96 @@ LQ.now = () => Date.now();
     }
 
     /* ---------- عمليات ---------- */
+    pendingList() { return Array.from(this.pending.values()); }
+
+    logEvent(text) {
+      const e = { text: text, ts: Date.now() };
+      this.log.push(e);
+      this.emit('admlog', this.log.slice());
+    }
+
+    admitGuest(peerId, name, cid) {
+      const p = { id: peerId, name: name || 'ضيف', mic: true, cam: true, host: false, cid: cid || '' };
+      this.members.set(peerId, p);
+      this.admitted.add(peerId);
+      this.pending.delete(peerId);
+      this.send(peerId, { type: 'admitted' });
+      this.send(peerId, { type: 'roster', you: peerId, members: this.roster().map(m => ({ id: m.id, name: m.name, mic: m.mic, cam: m.cam, sharing: !!m.sharing, host: !!m.host })) });
+      this.send(peerId, { type: 'room', locked: this.locked, waitingRoom: this.waitingRoom });
+      this.broadcast({ type: 'joined', member: p }, peerId);
+      this.emit('roster', this.roster());
+      this.emit('pending', this.pendingList());
+      this.logEvent('قُبل: ' + p.name);
+      this.emit('sys', p.name + ' انضم إلى الاجتماع.');
+    }
+
+    accept(peerId) {
+      const p = this.pending.get(peerId);
+      if (!p) return;
+      if (p.via) { this.send(p.via, { type: 'admit-ok', guest: peerId }); this.pending.delete(peerId); this.emit('pending', this.pendingList()); return; }
+      this.admitGuest(peerId, p.name, p.cid);
+    }
+
+    reject(peerId) {
+      const p = this.pending.get(peerId);
+      if (!p) return;
+      this.pending.delete(peerId);
+      this.send(peerId, { type: 'denied', reason: 'rejected' });
+      this.logEvent('رُفض: ' + (p.name || 'ضيف'));
+      setTimeout(() => { const c = this.conns.get(peerId); if (c) { try { c.close(); } catch (e) {} } this.conns.delete(peerId); }, 300);
+      this.emit('pending', this.pendingList());
+    }
+
+    admin(action, target) {
+      if (action === 'mute-all') { this.broadcast({ type: 'cmd', action: 'mute-all' }); this.logEvent('كتم الكل'); return; }
+      if (action === 'lock') { this.locked = true; this.broadcast({ type: 'room', locked: true, waitingRoom: this.waitingRoom }); this.logEvent('قُفل الاجتماع'); this.emit('room-state', { locked: true, waitingRoom: this.waitingRoom }); return; }
+      if (action === 'unlock') { this.locked = false; this.broadcast({ type: 'room', locked: false, waitingRoom: this.waitingRoom }); this.logEvent('فُتح الاجتماع'); this.emit('room-state', { locked: false, waitingRoom: this.waitingRoom }); return; }
+      if (action === 'waiting-on') { this.waitingRoom = true; this.broadcast({ type: 'room', locked: this.locked, waitingRoom: true }); this.logEvent('شُغّلت غرفة الانتظار'); this.emit('room-state', { locked: this.locked, waitingRoom: true }); return; }
+      if (action === 'waiting-off') { this.waitingRoom = false; this.broadcast({ type: 'room', locked: this.locked, waitingRoom: false }); this.logEvent('أُوقفت غرفة الانتظار'); this.emit('room-state', { locked: this.locked, waitingRoom: false }); return; }
+      if (action === 'mute' && target) { this.send(target, { type: 'cmd', action: 'mute', target: target }); const m = this.members.get(target); this.logEvent('كتم: ' + (m ? m.name : target)); return; }
+      if (action === 'promote' && target) {
+        this.cohosts.add(target);
+        this.broadcast({ type: 'cmd', action: 'cohost', target: target });
+        const m = this.members.get(target); if (m) m.cohost = true;
+        this.emit('roster', this.roster());
+        this.logEvent('مشارك مميز: ' + (m ? m.name : target));
+        return;
+      }
+      if (action === 'remove' || action === 'ban') {
+        if (!target) return;
+        const m = this.members.get(target);
+        if (action === 'ban') this.banned.add((m && m.cid) ? m.cid : target);
+        this.send(target, { type: 'cmd', action: 'remove', target: target });
+        this.logEvent((action === 'ban' ? 'حُظر وأُزيل: ' : 'أُزيل: ') + (m ? m.name : target));
+        setTimeout(() => {
+          const c = this.conns.get(target); if (c) { try { c.close(); } catch (e) {} }
+          this.members.delete(target); this.conns.delete(target);
+          const call = this.calls.get(target); if (call) { try { call.close(); } catch (e) {} }
+          const sh = this.shares.get(target); if (sh) { try { sh.close(); } catch (e) {} }
+          this.calls.delete(target); this.shares.delete(target);
+          this.broadcast({ type: 'left', id: target });
+          this.emit('roster', this.roster());
+        }, 200);
+        return;
+      }
+      if (action === 'close') {
+        this.broadcast({ type: 'cmd', action: 'close' });
+        this.logEvent('أُغلق الاجتماع للجميع');
+        this.emit('meeting-closed', {});
+        return;
+      }
+      if (action === 'transfer' && target) {
+        const m = this.members.get(target);
+        this.hostId = target;
+        this.authority = false;
+        this.isHost = false;
+        this.broadcast({ type: 'newhost', id: target, name: m ? m.name : '' });
+        this.emit('host-changed', { id: target, name: m ? m.name : '' });
+        this.logEvent('نُقلت الاستضافة إلى ' + (m ? m.name : target));
+        return;
+      }
+    }
+
     roster() {
       const arr = Array.from(this.members.values()).map(m => ({
         id: m.id, name: m.name, mic: m.mic !== false, cam: m.cam !== false, sharing: !!m.sharing, host: !!m.host
@@ -1537,6 +1763,103 @@ LQ.now = () => Date.now();
 
 </script>
 <script>
+/* ============ لِقاء — لوحة الإدارة وغرفة الانتظار ============ */
+(function () {
+  const $ = LQ.$;
+  const Adm = {
+    room: null,
+
+    bind(room) {
+      this.room = room;
+      this.renderPending([]);
+      this.renderLog([]);
+      this.renderMembers(room.roster());
+    },
+
+    canAdmin() {
+      const r = this.room;
+      return !!r && (r.isHost || r.authority || r.cohosts.size >= 0 && r.authority);
+    },
+
+    showTab(visible) {
+      $('#tabAdmin').classList.toggle('hidden', !visible);
+    },
+
+    renderPending(list) {
+      const box = $('#pendingList');
+      if (!box) return;
+      box.innerHTML = '';
+      $('#pendingCount').textContent = list.length ? '(' + list.length + ')' : '';
+      if (!list.length) { box.innerHTML = '<div class="muted small" style="padding:8px">لا أحد ينتظر.</div>'; return; }
+      list.forEach(p => {
+        const row = LQ.el('div', 'pend-item');
+        row.innerHTML = '<span>' + LQ.esc(p.name) + '</span><span class="muted small">' + new Date(p.ts).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }) + '</span>';
+        const ok = LQ.el('button', 'btn tiny primary', 'قبول');
+        const no = LQ.el('button', 'btn tiny danger', 'رفض');
+        ok.onclick = () => { this.room.accept(p.id); };
+        no.onclick = () => { this.room.reject(p.id); };
+        row.append(ok, no);
+        box.appendChild(row);
+      });
+    },
+
+    renderMembers(list) {
+      const box = $('#adminMembers');
+      if (!box) return;
+      box.innerHTML = '';
+      list.filter(m => !m.me).forEach(m => {
+        const row = LQ.el('div', 'adm-item');
+        row.innerHTML = '<span>' + LQ.esc(m.name) + (m.host ? ' <span class="taghost">— المنشئ</span>' : '') + '</span>';
+        const b = (label, cls, fn) => { const x = LQ.el('button', 'btn tiny ' + (cls || ''), label); x.onclick = fn; row.appendChild(x); };
+        b('كتم', '', () => this.room.admin('mute', m.id));
+        b('تمييز', '', () => this.room.admin('promote', m.id));
+        b('إزالة', 'danger', () => { if (confirm('إزالة ' + m.name + ' من الاجتماع؟')) this.room.admin('remove', m.id); });
+        b('حظر', 'danger', () => { if (confirm('حظر ' + m.name + ' من العودة إلى هذا الاجتماع؟')) this.room.admin('ban', m.id); });
+        b('استضافة', '', () => { if (confirm('نقل استضافة الاجتماع إلى ' + m.name + '؟')) this.room.admin('transfer', m.id); });
+        box.appendChild(row);
+      });
+      if (!box.children.length) box.innerHTML = '<div class="muted small" style="padding:8px">لا مشاركين آخرين.</div>';
+    },
+
+    renderLog(list) {
+      const box = $('#adminLog');
+      if (!box) return;
+      box.innerHTML = '';
+      list.slice().reverse().forEach(e => {
+        const d = LQ.el('div', 'log-item');
+        d.innerHTML = '<span class="muted small">' + new Date(e.ts).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }) + '</span> ' + LQ.esc(e.text);
+        box.appendChild(d);
+      });
+      if (!list.length) box.innerHTML = '<div class="muted small" style="padding:8px">لا سجل بعد.</div>';
+    },
+
+    bindButtons() {
+      const r = () => this.room;
+      const on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
+      on('#admMuteAll', () => r().admin('mute-all'));
+      on('#admLock', () => r().admin(r().locked ? 'unlock' : 'lock'));
+      on('#admWaiting', () => r().admin(r().waitingRoom ? 'waiting-off' : 'waiting-on'));
+      on('#admClose', () => { if (confirm('إغلاق الاجتماع للجميع الآن؟')) r().admin('close'); });
+      on('#admPass', () => {
+        const v = prompt('رمز مرور للغرفة (اتركه فارغًا لإلغائه):', r().passcode || '');
+        if (v === null) return;
+        r().passcode = v.trim();
+        LQ.toast(v.trim() ? 'ضُبط رمز المرور' : 'أُلغي رمز المرور');
+      });
+    },
+
+    updateState(st) {
+      const l = $('#admLock'), w = $('#admWaiting');
+      if (l) l.textContent = st.locked ? 'فتح الاجتماع' : 'قفل الاجتماع';
+      if (w) w.textContent = st.waitingRoom ? 'إيقاف غرفة الانتظار' : 'غرفة الانتظار: تشغيل';
+    }
+  };
+  LQ.Adm = Adm;
+  window.addEventListener('load', () => Adm.bindButtons());
+})();
+
+</script>
+<script>
 /* ============ لِقاء — واجهة الاستخدام ============ */
 (function () {
   const $ = LQ.$;
@@ -1609,6 +1932,11 @@ LQ.now = () => Date.now();
     if (room.camOn === false) $('#btnCam').classList.add('off');
 
     window.__room = room; window.__tiles = tiles;
+    if (LQ.Adm) {
+      LQ.Adm.bind(room);
+      LQ.Adm.bindButtons();
+      LQ.Adm.showTab(!!opts.isHost);
+    }
     room.start();
     startCallTimer();
     if (opts.isHost) {
@@ -1626,13 +1954,23 @@ LQ.now = () => Date.now();
       case 'error': homeError(''); LQ.toast(data, 5000); break;
       case 'host-missing': LQ.toast('الغرفة غير متاحة الآن', 5000); break;
       case 'sys': addSys(data); break;
-      case 'roster': renderPeople(data); break;
+      case 'roster': renderPeople(data); if (LQ.Adm && LQ.Adm.room) LQ.Adm.renderMembers(data); break;
       case 'state': updateState(data); break;
       case 'stream': onStream(data); break;
       case 'stream-end': onStreamEnd(data); break;
       case 'share-end': removeTile('screen-local'); break;
       case 'chat': addChat(data); break;
       case 'reaction': showReaction(data); break;
+      case 'waiting': $('#waitOverlay').classList.remove('hidden'); break;
+      case 'admitted': $('#waitOverlay').classList.add('hidden'); break;
+      case 'denied': onDenied(data.reason); break;
+      case 'removed': onRemoved(); break;
+      case 'meeting-closed': onClosed(); break;
+      case 'pending': if (LQ.Adm) LQ.Adm.renderPending(data); break;
+      case 'room-state': if (LQ.Adm) LQ.Adm.updateState(data); break;
+      case 'admlog': if (LQ.Adm) LQ.Adm.renderLog(data); break;
+      case 'promoted': if (LQ.Adm) { LQ.Adm.showTab(true); LQ.toast('جعلك المنشئ مشاركًا مميزًا'); } break;
+      case 'host-changed': if (LQ.Adm) LQ.Adm.showTab(!!room && (room.isHost || room.authority)); break;
       case 'forced-mute': $('#btnMic').classList.add('off'); LQ.toast('كتم المنشئ ميكروفونك'); break;
       case 'devices-changed': if (room.cam) attachStream(room.myId || 'me', room.cam); break;
       case 'peer-left': removeTile('screen-' + data.id); removeTile(data.id); break;
@@ -1864,8 +2202,10 @@ LQ.now = () => Date.now();
     $('#sidePanel').classList.remove('hidden');
     $('#paneChat').classList.toggle('hidden', which !== 'chat');
     $('#panePeople').classList.toggle('hidden', which !== 'people');
+    $('#paneAdmin').classList.toggle('hidden', which !== 'admin');
     $('#tabChat').classList.toggle('active', which === 'chat');
     $('#tabPeople').classList.toggle('active', which === 'people');
+    $('#tabAdmin').classList.toggle('active', which === 'admin');
     $('#btnChat').classList.toggle('active', which === 'chat');
     $('#btnPeople').classList.toggle('active', which === 'people');
     if (which === 'chat') $('#chatInput').focus();
@@ -1874,6 +2214,8 @@ LQ.now = () => Date.now();
   $('#btnPeople').onclick = () => openSide('people');
   $('#tabChat').onclick = () => openSide('chat');
   $('#tabPeople').onclick = () => openSide('people');
+  $('#tabAdmin').onclick = () => openSide('admin');
+  $('#waitCancel').onclick = () => leaveToHome('خرجت من غرفة الانتظار.');
   $('#btnCloseSide').onclick = () => {
     $('#sidePanel').classList.add('hidden');
     $('#btnChat').classList.remove('active');
@@ -1902,6 +2244,24 @@ LQ.now = () => Date.now();
     $('#roomCode').textContent = '';
     $('#callTimer').textContent = '00:00:00';
   };
+
+  function leaveToHome(msg) {
+    if (room) { try { room.leave(); } catch (e) {} room = null; }
+    clearInterval(callTimerInt);
+    tiles.clear();
+    $('#grid').innerHTML = '';
+    $('#waitOverlay').classList.add('hidden');
+    $('#sidePanel').classList.add('hidden');
+    show('screen-home');
+    $('#roomCode').textContent = '';
+    if (msg) LQ.toast(msg, 5000);
+  }
+  function onDenied(reason) {
+    const m = { locked: 'الاجتماع مقفل الآن.', pass: 'رمز المرور غير صحيح.', banned: 'أنت محظور من هذا الاجتماع.', rejected: 'رفض المنشئ دخولك.' }[reason] || 'لم يُسمح بالدخول.';
+    leaveToHome(m);
+  }
+  function onRemoved() { leaveToHome('أزالك المنشئ من الاجتماع.'); }
+  function onClosed() { leaveToHome('أغلق المنشئ الاجتماع.'); }
 
   /* ---------- اليد والتفاعلات ---------- */
   $('#btnHand').onclick = () => {
