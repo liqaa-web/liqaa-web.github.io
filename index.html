@@ -186,6 +186,15 @@ video.mirror{transform:scaleX(-1)}
 .grid.mode-sidebar{display:flex;flex-direction:column;flex-wrap:wrap;align-content:flex-start}
 .grid.mode-sidebar .tile{width:100%;max-height:22vh}
 
+/* ---------- تحكم الكاميرا ---------- */
+.dev-preview video{width:340px}
+.cam-controls{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
+.cc-row{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+.cc{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)}
+.cc input[type=range]{width:120px}
+select.inp.sm{padding:6px 8px;font-size:13px}
+#camInfo{font-size:11px}
+
 </style>
 </head>
 <body>
@@ -241,6 +250,24 @@ video.mirror{transform:scaleX(-1)}
           <div class="muted small">مستوى الميكروفون</div>
         </div>
       </div>
+      <div class="cam-controls">
+        <div class="cc-row">
+          <label class="cc"><span>الدقة</span><select id="camRes" data-cam="res" class="inp sm"><option value="360">360p</option><option value="720" selected>720p</option><option value="1080">1080p</option></select></label>
+          <label class="cc"><span>الإطارات</span><select id="camFps" data-cam="fps" class="inp sm"><option>15</option><option>24</option><option selected>30</option><option>60</option></select></label>
+          <label class="cc"><span>التكبير</span><input type="range" id="camZoom" data-cam="zoom" min="1" max="5" step="0.1" value="1"></label>
+          <label class="cc"><span>السطوع</span><input type="range" id="camBright" data-cam="bright" min="50" max="150" value="100"></label>
+          <label class="cc"><span>التباين</span><input type="range" id="camContrast" data-cam="contrast" min="50" max="150" value="100"></label>
+          <label class="cc"><span>التشبع</span><input type="range" id="camSat" data-cam="sat" min="0" max="200" value="100"></label>
+        </div>
+        <div class="cc-row">
+          <label class="chk"><input type="checkbox" id="camTorch" data-cam="torch"> الكشاف (إن دعمه الجهاز)</label>
+          <label class="chk"><input type="checkbox" id="camLow" data-cam="low"> تحسين الإضاءة المنخفضة</label>
+          <label class="chk"><input type="checkbox" id="camMirror2" data-cam="mirror" checked> مرآة</label>
+          <button id="camSwitch" class="btn ghost tiny" type="button">تبديل الكاميرا</button>
+          <span id="camInfo" class="muted small"></span>
+        </div>
+      </div>
+
       <div class="dev-opts">
         <label class="chk"><input type="checkbox" id="optMuted"> ابدأ مكتومًا</label>
         <label class="chk"><input type="checkbox" id="optCamOff"> ابدأ والكاميرا مغلقة</label>
@@ -365,6 +392,22 @@ video.mirror{transform:scaleX(-1)}
     <label class="lbl" for="setMic">الميكروفون</label><select id="setMic" class="inp"></select>
     <label class="lbl" for="setCam">الكاميرا</label><select id="setCam" class="inp"></select>
     <label class="lbl" for="setSpk">مكبّر الصوت</label><select id="setSpk" class="inp"></select>
+    <div class="cam-controls">
+      <div class="cc-row">
+        <label class="cc"><span>الدقة</span><select id="setRes" data-cam="res" class="inp sm"><option value="360">360p</option><option value="720">720p</option><option value="1080">1080p</option></select></label>
+        <label class="cc"><span>الإطارات</span><select id="setFps" data-cam="fps" class="inp sm"><option>15</option><option>24</option><option>30</option><option>60</option></select></label>
+        <label class="cc"><span>التكبير</span><input type="range" data-cam="zoom" min="1" max="5" step="0.1"></label>
+        <label class="cc"><span>السطوع</span><input type="range" data-cam="bright" min="50" max="150"></label>
+        <label class="cc"><span>التباين</span><input type="range" data-cam="contrast" min="50" max="150"></label>
+        <label class="cc"><span>التشبع</span><input type="range" data-cam="sat" min="0" max="200"></label>
+      </div>
+      <div class="cc-row">
+        <label class="chk"><input type="checkbox" data-cam="torch"> الكشاف</label>
+        <label class="chk"><input type="checkbox" data-cam="low"> إضاءة منخفضة</label>
+        <label class="chk"><input type="checkbox" data-cam="mirror"> مرآة</label>
+      </div>
+    </div>
+
     <div class="dev-opts">
       <label class="chk"><input type="checkbox" id="setEcho"> إلغاء الصدى</label>
       <label class="chk"><input type="checkbox" id="setNoise"> كتم الضجيج</label>
@@ -891,6 +934,13 @@ LQ.now = () => Date.now();
       if (this.shares) this.shares.forEach(call => {});
     }
 
+    setCamStream(st) {
+      if (!st) return;
+      this.cam = st;
+      this.replaceTrack('video', st.getVideoTracks()[0]);
+      this.emit('devices-changed', {});
+    }
+
     raiseHand(on) {
       this.hand = !!on;
       this.broadcastState();
@@ -1074,6 +1124,13 @@ LQ.now = () => Date.now();
       try {
         const blob = new Blob(this.chunks, { type: 'video/webm' });
         this.chunks = [];
+        if (!blob.size || blob.size < 1024) {
+          LQ.toast('لم يُسجَّل شيء (الملف فارغ) — لم يُحفظ. أعد المحاولة.', 4500);
+          document.dispatchEvent(new CustomEvent('liqaa:recfail'));
+          try { this.audioCtx && this.audioCtx.close(); } catch (e) {}
+          this.audioCtx = null;
+          return;
+        }
         const buf = await blob.arrayBuffer();
         const d = new Date();
         const name = 'لقاء ' + d.toLocaleDateString('ar-EG') + ' ' + d.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
@@ -1153,6 +1210,174 @@ LQ.now = () => Date.now();
 
 </script>
 <script>
+/* ============ لِقاء — تحكم الكاميرا ============ */
+(function () {
+  const $ = LQ.$;
+  const Cam = {
+    state: { res: '720', fps: 30, zoom: 1, bright: 100, contrast: 100, sat: 100, low: false, torch: false, mirror: true },
+    raw: null,        // مجرى الكاميرا الأصلي
+    out: null,        // المجرى الصادر (قد يكون معالجًا)
+    video: null,      // عنصر فيديو المعالجة
+    canvas: null, ctx: null, timer: null,
+    caps: {},
+
+    key() { return 'liqaa.cam.' + (LQ.prefs().camId || 'default'); },
+
+    load() {
+      try { Object.assign(this.state, JSON.parse(localStorage.getItem(this.key()) || '{}')); } catch (e) {}
+      this.reflect();
+    },
+    save() {
+      try { localStorage.setItem(this.key(), JSON.stringify(this.state)); } catch (e) {}
+    },
+
+    reflect() {
+      LQ.$$('[data-cam]').forEach(el => {
+        const k = el.dataset.cam;
+        if (el.type === 'checkbox') el.checked = !!this.state[k];
+        else el.value = this.state[k];
+      });
+      LQ.$$('[data-cam="zoom"]').forEach(el => { el.disabled = !this.caps.zoom; });
+      LQ.$$('[data-cam="torch"]').forEach(el => { el.disabled = !this.caps.torch; });
+      const info = $('#camInfo');
+      if (info) {
+        const s = this.raw && this.raw.getVideoTracks()[0] ? this.raw.getVideoTracks()[0].getSettings() : null;
+        info.textContent = s ? (s.width + '×' + s.height + ' · ' + Math.round(s.frameRate || 0) + ' إطار/ث') : '';
+      }
+    },
+
+    async open(withAudioPreview) {
+      this.stop();
+      const p = LQ.prefs();
+      const v = { width: { ideal: Math.round(+this.state.res * 16 / 9) }, height: { ideal: +this.state.res }, frameRate: { ideal: +this.state.fps } };
+      if (p.camId) v.deviceId = { exact: p.camId };
+      try { this.raw = await navigator.mediaDevices.getUserMedia({ video: v, audio: false }); }
+      catch (e) {
+        try { this.raw = await navigator.mediaDevices.getUserMedia({ video: true, audio: false }); } catch (e2) { return null; }
+      }
+      const tr = this.raw.getVideoTracks()[0];
+      try { this.caps = tr.getCapabilities ? tr.getCapabilities() : {}; } catch (e) { this.caps = {}; }
+      await this.applyCaps();
+      this.buildPipeline();
+      this.reflect();
+      return this.out;
+    },
+
+    async applyCaps() {
+      const tr = this.raw && this.raw.getVideoTracks()[0];
+      if (!tr) return;
+      const adv = [];
+      if (this.caps.zoom && +this.state.zoom > 1) adv.push({ zoom: Math.min(+this.state.zoom, this.caps.zoom.max || 5) });
+      if (this.caps.torch && this.state.torch) adv.push({ torch: true });
+      if (!adv.length) return;
+      try { await tr.applyConstraints({ advanced: adv }); } catch (e) {}
+    },
+
+    filtersActive() {
+      return +this.state.bright !== 100 || +this.state.contrast !== 100 || +this.state.sat !== 100 || this.state.low;
+    },
+
+    filterString() {
+      let b = +this.state.bright, c = +this.state.contrast, s = +this.state.sat;
+      if (this.state.low) { b += 18; c += 8; }
+      return `brightness(${b}%) contrast(${c}%) saturate(${s}%)`;
+    },
+
+    buildPipeline() {
+      this.stopPipeline();
+      if (!this.raw) return;
+      if (!this.filtersActive()) {
+        this.out = this.raw;
+        this.publish();
+        return;
+      }
+      this.video = document.createElement('video');
+      this.video.muted = true; this.video.playsInline = true; this.video.autoplay = true;
+      this.video.srcObject = this.raw;
+      this.video.play().catch(() => {});
+      this.canvas = document.createElement('canvas');
+      this.canvas.width = 1280; this.canvas.height = 720;
+      this.ctx = this.canvas.getContext('2d');
+      const st = this.canvas.captureStream(24);
+      this.out = new MediaStream([st.getVideoTracks()[0]]);
+      this.timer = setInterval(() => {
+        if (!this.video || this.video.videoWidth === 0) return;
+        this.ctx.filter = this.filterString();
+        this.ctx.drawImage(this.video, 0, 0, this.canvas.width, this.canvas.height);
+      }, 42);
+      this.publish();
+    },
+
+    publish() {
+      const pv = $('#previewCam');
+      if (pv && !window.__room) { pv.srcObject = this.out; pv.play().catch(() => {}); }
+      if (window.__room && this.out) window.__room.setCamStream(this.out);
+      this.reflect();
+    },
+
+    stopPipeline() {
+      clearInterval(this.timer); this.timer = null;
+      if (this.video) { this.video.srcObject = null; this.video = null; }
+      this.canvas = null; this.ctx = null;
+    },
+
+    stop() {
+      this.stopPipeline();
+      if (this.raw) { this.raw.getTracks().forEach(t => t.stop()); this.raw = null; }
+      this.out = null;
+    },
+
+    set(k, v) {
+      this.state[k] = v;
+      this.save();
+      if (k === 'zoom' || k === 'torch') this.applyCaps();
+      else if (k === 'mirror') { LQ.savePrefs({ mirror: !!v }); if (LQ.Devices) LQ.Devices.applyMirror(); }
+      else if (k === 'res' || k === 'fps') this.reopen();
+      else this.buildPipeline();
+      this.reflect();
+    },
+
+    async reopen() {
+      const wasInRoom = !!window.__room;
+      const s = await this.open();
+      if (!wasInRoom && s) { const pv = $('#previewCam'); if (pv) { pv.srcObject = s; pv.play().catch(() => {}); } }
+    },
+
+    async switchDevice() {
+      const d = await LQ.listDevices();
+      if (d.cams.length < 2) { LQ.toast('لا توجد كاميرا أخرى على هذا الجهاز'); return; }
+      const cur = LQ.prefs().camId || (this.raw && this.raw.getVideoTracks()[0].getSettings().deviceId);
+      const i = d.cams.findIndex(c => c.id === cur);
+      const next = d.cams[(i + 1) % d.cams.length];
+      LQ.savePrefs({ camId: next.id });
+      await this.reopen();
+      LQ.toast('الكاميرا: ' + next.label);
+    },
+
+    init() {
+      this.load();
+      LQ.$$('[data-cam]').forEach(el => {
+        const k = el.dataset.cam;
+        const ev = (el.type === 'checkbox' || el.tagName === 'SELECT') ? 'change' : 'input';
+        el.addEventListener(ev, () => {
+          const v = el.type === 'checkbox' ? el.checked : (el.type === 'range' ? +el.value : el.value);
+          this.set(k, v);
+        });
+      });
+      const sw = $('#camSwitch');
+      if (sw) sw.onclick = () => this.switchDevice();
+      const again = $('#btnDevTest');
+      if (again) again.addEventListener('click', () => setTimeout(() => this.reopen(), 400));
+      // افتح المعاينة تلقائيًا بعد إذن الأجهزة
+      setTimeout(() => { if (!window.__room) this.open(); }, 1200);
+    }
+  };
+  LQ.Cam = Cam;
+  window.addEventListener('load', () => Cam.init());
+})();
+
+</script>
+<script>
 /* ============ لِقاء — الأجهزة والإعدادات ============ */
 (function () {
   const $ = LQ.$;
@@ -1176,7 +1401,7 @@ LQ.now = () => Date.now();
       });
       $('#btnSettings').onclick = () => this.openSettings();
       $('#setClose').onclick = () => $('#settingsModal').classList.add('hidden');
-      ['#setEcho', '#setNoise', '#setGain', '#setMirror2'].forEach(sel => {
+      ['#setEcho', '#setNoise', '#setGain'].forEach(sel => {
         const el = $(sel);
         if (el) el.onchange = () => this.onToggle(sel, el.checked);
       });
@@ -1258,15 +1483,8 @@ LQ.now = () => Date.now();
       this.stopPreview();
       const p = LQ.prefs();
       try {
-        this.preview = await navigator.mediaDevices.getUserMedia({
-          audio: LQ.audioConstraints(p),
-          video: LQ.videoConstraints(p)
-        });
-      } catch (e) {
-        try { this.preview = await navigator.mediaDevices.getUserMedia({ video: true }); } catch (e2) { return; }
-      }
-      const pv = $('#previewCam');
-      if (pv) { pv.srcObject = this.preview; pv.play().catch(() => {}); }
+        this.preview = await navigator.mediaDevices.getUserMedia({ audio: LQ.audioConstraints(p), video: false });
+      } catch (e) { return; }
       const at = this.preview.getAudioTracks()[0];
       if (!at) return;
       try {
